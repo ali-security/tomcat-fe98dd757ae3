@@ -18,6 +18,8 @@ package org.apache.coyote.http2;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -236,5 +238,58 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
             headersPayload.clear();
             dataFramePayload.clear();
         }
+    }
+
+
+    @Test
+    public void testActiveStreamCountAfterExcessiveHeaders() throws Exception {
+        // Streams reset due to excessive headers must not leave the active
+        // stream count lower than the number of streams actually active,
+        // else the max concurrent streams limit (and the connection timeout)
+        // is no longer enforced.
+        enableHttp2(1);
+        http2Protocol.setMaxHeaderCount(10);
+        configureAndStartWebApplication();
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse(1);
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(2048);
+
+        for (int stream = 3; stream < 8; stream += 2) {
+            List<Header> headers = new ArrayList<>();
+            headers.add(new Header(":method", "GET"));
+            headers.add(new Header(":scheme", "http"));
+            headers.add(new Header(":path", "/simple"));
+            headers.add(new Header(":authority", "localhost:" + getPort()));
+            for (int i = 0; i < 20; i++) {
+                headers.add(new Header("x-tomcattest" + i, "value" + i));
+            }
+            buildGetRequest(frameHeader, headersPayload, null, headers, stream);
+            writeFrame(frameHeader, headersPayload);
+
+            parser.readFrame();
+            Assert.assertEquals(stream + "-RST-[11]\n", output.getTrace());
+            output.clearTrace();
+            headersPayload.clear();
+        }
+
+        // Only one stream may be active. The second one must be refused.
+        sendLargeGetRequest(9);
+        sendSimpleGetRequest(11);
+
+        // Expecting
+        // 1 * headers
+        // 56k-1 of body (7 * ~8k)
+        // 1 * error
+        // for a total of 9 frames (could be in any order)
+        for (int i = 0; i < 9; i++) {
+            parser.readFrame();
+        }
+
+        Assert.assertTrue(output.getTrace(),
+                output.getTrace().contains("11-RST-[" + Http2Error.REFUSED_STREAM.getCode() + "]"));
     }
 }
