@@ -30,7 +30,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -291,6 +293,39 @@ public class TestFormAuthenticator extends TomcatBaseTest {
 
         Assert.assertTrue(!originalSessionId.equals(newSessionId));
         client.reset();
+    }
+
+
+    /*
+     * CVE-2023-41080 - open redirect. The URL the client is redirected to
+     * after a successful FORM login is built from the saved request URI. A
+     * saved request URI with multiple leading slashes (or backslashes) must
+     * not result in a protocol relative redirect to a different host.
+     */
+    @Test
+    public void testSavedRequestURLAvoidsProtocolRelativeRedirect() {
+        doTestSavedRequestURL("//evil.example.com/path", null, "/evil.example.com/path");
+        doTestSavedRequestURL("///evil.example.com/path", null, "/evil.example.com/path");
+        doTestSavedRequestURL("//evil.example.com/path", "a=b", "/evil.example.com/path?a=b");
+        doTestSavedRequestURL("/\\evil.example.com/path", null, "/evil.example.com/path");
+        doTestSavedRequestURL("\\\\evil.example.com/path", null, "/evil.example.com/path");
+        doTestSavedRequestURL("//", null, "/");
+        // Legitimate URIs must be unchanged
+        doTestSavedRequestURL("/examples/protected", null, "/examples/protected");
+        doTestSavedRequestURL("/examples//protected", "a=b", "/examples//protected?a=b");
+    }
+
+
+    private void doTestSavedRequestURL(String requestURI, String queryString, String expected) {
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+
+        Session session = new StandardSession(null);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+
+        FormAuthenticator authenticator = new FormAuthenticator();
+        Assert.assertEquals(expected, authenticator.savedRequestURL(session));
     }
 
 
