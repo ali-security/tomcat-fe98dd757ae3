@@ -240,6 +240,32 @@ public class TestParameters {
 
     }
 
+    /*
+     * Rejected parameters must not be counted. If they were, size() could
+     * exceed the limit and Request.parseParts() would compute a negative
+     * (i.e. unlimited) file count limit.
+     */
+    @Test
+    public void testAddParametersLimitCountNotExceeded() {
+        Parameters p = new Parameters();
+
+        p.setLimit(2);
+
+        p.addParameter("foo1", "value1");
+        p.addParameter("foo2", "value2");
+        Assert.assertEquals(2, p.size());
+
+        for (int i = 3; i < 6; i++) {
+            try {
+                p.addParameter("foo" + i, "value" + i);
+                Assert.fail("Expected IllegalStateException");
+            } catch (IllegalStateException expected) {
+                // Expected
+            }
+            Assert.assertEquals(2, p.size());
+        }
+    }
+
     private void validateParameters(Parameter[] parameters, Parameters p) {
         Enumeration<String> names = p.getParameterNames();
 
