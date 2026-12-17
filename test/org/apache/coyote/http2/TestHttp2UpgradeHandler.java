@@ -249,6 +249,10 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
         // is no longer enforced.
         enableHttp2(1);
         http2Protocol.setMaxHeaderCount(10);
+        // Server sent resets count towards the overhead protection. Disable
+        // that here so the resets this test triggers do not close the
+        // connection before the active stream count can be checked.
+        http2Protocol.setOverheadResetFactor(0);
         configureAndStartWebApplication();
         openClientConnection();
         doHttpUpgrade();
