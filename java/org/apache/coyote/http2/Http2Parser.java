@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import javax.servlet.http.WebConnection;
 
 import org.apache.coyote.ProtocolException;
-import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
 import org.apache.juli.logging.Log;
 import org.apache.juli.logging.LogFactory;
 import org.apache.tomcat.util.buf.ByteBufferUtils;
@@ -42,7 +41,7 @@ class Http2Parser {
     private final Output output;
     private final byte[] frameHeaderBuffer = new byte[9];
 
-    private volatile HpackDecoder hpackDecoder;
+    private final HpackDecoder hpackDecoder;
     private volatile ByteBuffer headerReadBuffer =
             ByteBuffer.allocate(Constants.DEFAULT_HEADER_READ_BUFFER_SIZE);
     private volatile int headersCurrentStream = -1;
@@ -52,6 +51,11 @@ class Http2Parser {
         this.connectionId = connectionId;
         this.input = input;
         this.output = output;
+        /*
+         * Obtain the HPACK decoder once, before any frames are processed, so that the parser and the container
+         * threads (e.g. stream replacement) always operate on the same HpackDecoder instance.
+         */
+        this.hpackDecoder = output.getHpackDecoder();
     }
 
 
@@ -237,11 +241,8 @@ class Http2Parser {
 
         headersEndStream = Flags.isEndOfStream(flags);
 
-        if (hpackDecoder == null) {
-            hpackDecoder = output.getHpackDecoder();
-        }
         try {
-            hpackDecoder.setHeaderEmitter(output.headersStart(streamId, headersEndStream));
+            output.headersStart(streamId, headersEndStream);
         } catch (StreamException se) {
             swallowPayload(streamId, FrameType.HEADERS.getId(), payloadSize, false, buffer);
             throw se;
@@ -291,7 +292,12 @@ class Http2Parser {
 
         // Validate the headers so far
         try {
-            hpackDecoder.getHeaderEmitter().validateHeaders();
+            hpackDecoder.getStreamEmitterLock().lock();
+            try {
+                hpackDecoder.getHeaderEmitter().validateHeaders();
+            } finally {
+                hpackDecoder.getStreamEmitterLock().unlock();
+            }
         } catch (StreamException se) {
             if (Flags.isEndOfHeaders(flags)) {
                 // The block has been abandoned and any undecoded bytes left in the buffer
@@ -486,7 +492,12 @@ class Http2Parser {
 
         // Validate the headers so far
         try {
-            hpackDecoder.getHeaderEmitter().validateHeaders();
+            hpackDecoder.getStreamEmitterLock().lock();
+            try {
+                hpackDecoder.getHeaderEmitter().validateHeaders();
+            } finally {
+                hpackDecoder.getStreamEmitterLock().unlock();
+            }
         } catch (StreamException se) {
             if (endOfHeaders) {
                 // As readHeadersFrame(): force clearing of the buffer so that any undecoded
@@ -558,14 +569,24 @@ class Http2Parser {
                 StreamException headerException = new StreamException(sm.getString(
                         "http2Parser.headerLimitCount", connectionId, Integer.valueOf(streamId)),
                         Http2Error.ENHANCE_YOUR_CALM, streamId);
-                hpackDecoder.getHeaderEmitter().setHeaderException(headerException);
+                hpackDecoder.getStreamEmitterLock().lock();
+                try {
+                    hpackDecoder.getHeaderEmitter().setHeaderException(headerException);
+                } finally {
+                    hpackDecoder.getStreamEmitterLock().unlock();
+                }
             }
 
             if (hpackDecoder.isHeaderSizeExceeded(headerReadBuffer.position())) {
                 StreamException headerException = new StreamException(sm.getString(
                         "http2Parser.headerLimitSize", connectionId, Integer.valueOf(streamId)),
                         Http2Error.ENHANCE_YOUR_CALM, streamId);
-                hpackDecoder.getHeaderEmitter().setHeaderException(headerException);
+                hpackDecoder.getStreamEmitterLock().lock();
+                try {
+                    hpackDecoder.getHeaderEmitter().setHeaderException(headerException);
+                } finally {
+                    hpackDecoder.getStreamEmitterLock().unlock();
+                }
             }
 
             if (hpackDecoder.isHeaderSwallowSizeExceeded(headerReadBuffer.position())) {
@@ -832,7 +853,7 @@ class Http2Parser {
         void onSwallowedDataFramePayload(int streamId, int swallowedDataBytesCount) throws ConnectionException, IOException;
 
         // Header frames
-        HeaderEmitter headersStart(int streamId, boolean headersEndStream)
+        void headersStart(int streamId, boolean headersEndStream)
                 throws Http2Exception, IOException;
         void headersContinue(int payloadSize, boolean endOfHeaders);
         void headersEnd(int streamId) throws Http2Exception;
